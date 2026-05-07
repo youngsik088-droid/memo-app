@@ -23,9 +23,15 @@
   }
   h1 {
     font-size: 24px;
-    margin-bottom: 24px;
+    margin-bottom: 8px;
     color: #1a1a1a;
   }
+  .status {
+    font-size: 12px;
+    color: #6b7280;
+    margin-bottom: 20px;
+  }
+  .status.error { color: #ef4444; }
   .input-row {
     display: flex;
     gap: 8px;
@@ -53,6 +59,7 @@
     transition: background 0.15s;
   }
   #add-btn:hover { background: #2563eb; }
+  #add-btn:disabled { background: #9ca3af; cursor: not-allowed; }
   #memo-list { list-style: none; }
   .memo-item {
     display: flex;
@@ -104,23 +111,46 @@
 <body>
   <div class="container">
     <h1>📝 간단한 메모장</h1>
+    <div class="status" id="status">Firestore 연결 중...</div>
     <div class="input-row">
-      <input type="text" id="memo-input" placeholder="메모를 입력하세요...">
-      <button id="add-btn">추가</button>
+      <input type="text" id="memo-input" placeholder="메모를 입력하세요..." disabled>
+      <button id="add-btn" disabled>추가</button>
     </div>
     <ul id="memo-list"></ul>
   </div>
 
-<script>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+  import {
+    getFirestore, collection, addDoc, deleteDoc, doc, updateDoc,
+    onSnapshot, query, orderBy, serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyAXzks6POSxQpq6UhZ97-i5q2pwtPm5wQU",
+    authDomain: "my-awesome-project-3712b.firebaseapp.com",
+    projectId: "my-awesome-project-3712b",
+    storageBucket: "my-awesome-project-3712b.firebasestorage.app",
+    messagingSenderId: "267877442959",
+    appId: "1:267877442959:web:678669a1d8a98133c157fa",
+    measurementId: "G-Y4W64MCQX7"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+  const memosCol = collection(db, 'memos');
+
   const input = document.getElementById('memo-input');
   const addBtn = document.getElementById('add-btn');
   const list = document.getElementById('memo-list');
+  const statusEl = document.getElementById('status');
 
-  let memos = JSON.parse(localStorage.getItem('memos') || '[]');
-  let editingIndex = -1;
+  let memos = [];
+  let editingId = null;
 
-  function save() {
-    localStorage.setItem('memos', JSON.stringify(memos));
+  function setStatus(text, isError = false) {
+    statusEl.textContent = text;
+    statusEl.classList.toggle('error', isError);
   }
 
   function render() {
@@ -129,15 +159,15 @@
       list.innerHTML = '<li class="empty">아직 메모가 없습니다.</li>';
       return;
     }
-    memos.forEach((memo, i) => {
+    memos.forEach((memo) => {
       const li = document.createElement('li');
       li.className = 'memo-item';
 
-      if (i === editingIndex) {
+      if (memo.id === editingId) {
         const editInput = document.createElement('input');
         editInput.type = 'text';
         editInput.className = 'edit-input';
-        editInput.value = memo;
+        editInput.value = memo.text;
 
         const actions = document.createElement('div');
         actions.className = 'actions';
@@ -145,16 +175,16 @@
         const saveBtn = document.createElement('button');
         saveBtn.className = 'icon-btn save-btn';
         saveBtn.textContent = '저장';
-        saveBtn.onclick = () => commitEdit(i, editInput.value);
+        saveBtn.onclick = () => commitEdit(memo.id, editInput.value);
 
         const cancelBtn = document.createElement('button');
         cancelBtn.className = 'icon-btn cancel-btn';
         cancelBtn.textContent = '취소';
-        cancelBtn.onclick = () => { editingIndex = -1; render(); };
+        cancelBtn.onclick = () => { editingId = null; render(); };
 
         editInput.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') commitEdit(i, editInput.value);
-          if (e.key === 'Escape') { editingIndex = -1; render(); }
+          if (e.key === 'Enter') commitEdit(memo.id, editInput.value);
+          if (e.key === 'Escape') { editingId = null; render(); }
         });
 
         actions.appendChild(saveBtn);
@@ -168,7 +198,7 @@
 
       const span = document.createElement('span');
       span.className = 'memo-text';
-      span.textContent = memo;
+      span.textContent = memo.text;
 
       const actions = document.createElement('div');
       actions.className = 'actions';
@@ -176,16 +206,12 @@
       const editBtn = document.createElement('button');
       editBtn.className = 'icon-btn edit-btn';
       editBtn.textContent = '수정';
-      editBtn.onclick = () => { editingIndex = i; render(); };
+      editBtn.onclick = () => { editingId = memo.id; render(); };
 
       const delBtn = document.createElement('button');
       delBtn.className = 'icon-btn delete-btn';
       delBtn.textContent = '삭제';
-      delBtn.onclick = () => {
-        memos.splice(i, 1);
-        save();
-        render();
-      };
+      delBtn.onclick = () => deleteMemo(memo.id);
 
       actions.appendChild(editBtn);
       actions.appendChild(delBtn);
@@ -195,28 +221,55 @@
     });
   }
 
-  function commitEdit(i, value) {
-    const text = value.trim();
-    if (!text) return;
-    memos[i] = text;
-    editingIndex = -1;
-    save();
-    render();
-  }
-
-  function addMemo() {
+  async function addMemo() {
     const text = input.value.trim();
     if (!text) return;
-    memos.push(text);
-    save();
-    input.value = '';
-    render();
+    try {
+      await addDoc(memosCol, { text, createdAt: serverTimestamp() });
+      input.value = '';
+    } catch (e) {
+      setStatus('추가 실패: ' + e.message, true);
+    }
+  }
+
+  async function deleteMemo(id) {
+    try {
+      await deleteDoc(doc(db, 'memos', id));
+    } catch (e) {
+      setStatus('삭제 실패: ' + e.message, true);
+    }
+  }
+
+  async function commitEdit(id, value) {
+    const text = value.trim();
+    if (!text) return;
+    try {
+      await updateDoc(doc(db, 'memos', id), { text });
+      editingId = null;
+    } catch (e) {
+      setStatus('수정 실패: ' + e.message, true);
+    }
   }
 
   addBtn.onclick = addMemo;
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') addMemo();
   });
+
+  const q = query(memosCol, orderBy('createdAt', 'asc'));
+  onSnapshot(
+    q,
+    (snapshot) => {
+      memos = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      input.disabled = false;
+      addBtn.disabled = false;
+      setStatus(`Firestore 연결됨 · 메모 ${memos.length}개`);
+      render();
+    },
+    (err) => {
+      setStatus('연결 오류: ' + err.message, true);
+    }
+  );
 
   render();
 </script>
